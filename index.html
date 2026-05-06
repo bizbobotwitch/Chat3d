@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+<title>Chatty 3D Metaverse</title>
+<link href="https://fonts.googleapis.com/css2?family=Sora:wght@300;400;500;600;700&display=swap" rel="stylesheet">
+<script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/9.22.0/firebase-database-compat.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+
+<style>
+/* --- 2D UI STYLES (Your Original Design) --- */
+:root{--bg:#0a0a0f;--s1:#111118;--ac:#6c63ff;--t1:#ededf5;--t2:#8888aa;}
+*{margin:0;padding:0;box-sizing:border-box}
+html,body{height:100%;font-family:'Sora',sans-serif;background:var(--bg);color:var(--t1);overflow:hidden}
+
+/* 3D Canvas Background */
+#three-container { position: fixed; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; }
+
+/* 2D Overlay UI */
+.app { display: flex; height: 100vh; position: relative; z-index: 10; pointer-events: none; }
+.sidebar { 
+    width: 260px; background: rgba(17, 17, 24, 0.9); backdrop-filter: blur(10px);
+    border-right: 1px solid #252530; display: flex; flex-direction: column; 
+    pointer-events: all; transition: transform 0.3s;
+}
+.chat { flex: 1; display: flex; flex-direction: column; pointer-events: none; }
+.chat-head { height: 54px; background: rgba(17,17,24,0.8); display: flex; align-items: center; padding: 0 20px; pointer-events: all; }
+
+/* Floating Input Zone */
+.input-zone { 
+    padding: 20px; pointer-events: all; width: 600px; margin: 0 auto;
+}
+.m-input { 
+    flex: 1; background: rgba(24, 24, 31, 0.9); border: 1px solid #6c63ff; 
+    border-radius: 12px; padding: 12px; color: white; outline: none;
+}
+
+/* Modals */
+.ov { position: fixed; inset: 0; background: rgba(0,0,0,0.9); z-index: 100; display: flex; align-items: center; justify-content: center; }
+.modal { background: #111118; padding: 30px; border-radius: 18px; border: 1px solid #333; width: 400px; text-align: center; }
+.mbtn { background: #6c63ff; color: white; padding: 12px; width: 100%; border: none; border-radius: 10px; cursor: pointer; font-weight: bold; margin-top: 10px; }
+
+/* Instructions */
+#controls-hint { position: fixed; top: 70px; left: 280px; color: var(--t2); font-size: 11px; z-index: 5; }
+</style>
+</head>
+<body>
+
+<div id="three-container"></div>
+
+<div class="ov" id="authOv">
+  <div class="modal">
+    <h2 style="margin-bottom:10px">Chatty 3D</h2>
+    <input type="text" id="nick-inp" class="m-input" style="width:100%" placeholder="Enter Display Name">
+    <button class="mbtn" onclick="enterMetaverse()">Enter Metaverse →</button>
+  </div>
+</div>
+
+<div class="app" id="mainApp" style="display:none">
+  <div class="sidebar">
+    <div style="padding:20px; font-weight:bold; font-size:20px;">C</div>
+    <div style="flex:1; padding:10px; color:var(--t2); font-size:12px;">
+        <p>Online Players:</p>
+        <div id="player-list"></div>
+    </div>
+    <div style="padding:20px; font-size:12px; background:rgba(0,0,0,0.2)">
+        WASD to Walk<br>SPACE to Jump
+    </div>
+  </div>
+
+  <div class="chat">
+    <div class="chat-head">
+      <div style="font-weight:600">🌐 Global 3D Room</div>
+    </div>
+
+    <div style="flex:1"></div> <div id="controls-hint">Moving around syncs your position to everyone else.</div>
+
+    <div class="input-zone">
+      <div style="display:flex; gap:10px">
+        <input class="m-input" id="msgInp" placeholder="Type a message to show above your head..." onkeypress="if(event.key==='Enter')doSend()">
+        <button class="mbtn" style="width:80px; margin:0" onclick="doSend()">Send</button>
+      </div>
+    </div>
+  </div>
+</div>
+
+<script>
+// --- INITIALIZE FIREBASE ---
+const FC = { apiKey: "AIzaSyB-dwq2yjLEUSNZ0UT5oq4-u_KXghysXfw", databaseURL: "https://discord2-1ed09-default-rtdb.firebaseio.com", projectId: "discord2-1ed09" };
+firebase.initializeApp(FC);
+const db = firebase.database();
+
+// --- 3D ENGINE VARIABLES ---
+let scene, camera, renderer, myId, myNickname;
+let players = {}, move = { f: false, b: false, l: false, r: false };
+let velocity = new THREE.Vector3();
+
+function init3D() {
+    scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x0a0a0f);
+    scene.fog = new THREE.Fog(0x0a0a0f, 1, 50);
+
+    camera = new THREE.PerspectiveCamera(75, window.innerWidth / window.innerHeight, 0.1, 1000);
+    camera.position.set(0, 1.6, 5);
+
+    renderer = new THREE.WebGLRenderer({ antialias: true });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    document.getElementById('three-container').appendChild(renderer.domElement);
+
+    // Floor Grid
+    const grid = new THREE.GridHelper(100, 100, 0x6c63ff, 0x222233);
+    scene.add(grid);
+
+    // Lighting
+    scene.add(new THREE.AmbientLight(0xffffff, 0.6));
+    const pointLight = new THREE.PointLight(0x6c63ff, 1);
+    pointLight.position.set(5, 5, 5);
+    scene.add(pointLight);
+
+    animate();
+}
+
+function createPlayerModel(id, data) {
+    const group = new THREE.Group();
+    
+    // Character "Box" Body
+    const body = new THREE.Mesh(
+        new THREE.BoxGeometry(0.8, 1.2, 0.8),
+        new THREE.MeshStandardMaterial({ color: data.color || 0x6c63ff })
+    );
+    body.position.y = 0.6;
+    group.add(body);
+
+    // Name Tag & Chat Bubble Label
+    const canvas = document.createElement('canvas');
+    const ctx = canvas.getContext('2d');
+    canvas.width = 512; canvas.height = 128;
+    const tex = new THREE.CanvasTexture(canvas);
+    const sprite = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex }));
+    sprite.position.y = 1.8;
+    sprite.scale.set(2, 0.5, 1);
+    group.add(sprite);
+
+    group.position.set(data.x || 0, 0, data.z || 0);
+    scene.add(group);
+
+    players[id] = { 
+        mesh: group, 
+        ctx: ctx, 
+        tex: tex, 
+        canvas: canvas, 
+        name: data.name 
+    };
+    updateLabel(id, data.name);
+}
+
+function updateLabel(id, text) {
+    const p = players[id];
+    if(!p) return;
+    p.ctx.clearRect(0,0,512,128);
+    p.ctx.fillStyle = 'rgba(0,0,0,0.5)';
+    p.ctx.fillRect(0,0,512,128);
+    p.ctx.fillStyle = '#ffffff';
+    p.ctx.font = 'bold 40px Sora';
+    p.ctx.textAlign = 'center';
+    p.ctx.fillText(text, 256, 75);
+    p.tex.needsUpdate = true;
+}
+
+function enterMetaverse() {
+    myNickname = document.getElementById('nick-inp').value.trim() || "Guest";
+    myId = "u_" + Math.random().toString(36).substr(2, 6);
+
+    document.getElementById('authOv').style.display = 'none';
+    document.getElementById('mainApp').style.display = 'flex';
+
+    init3D();
+
+    // Firebase Presence & Position
+    const myRef = db.ref('metaverse/presence/' + myId);
+    myRef.set({ name: myNickname, x: 0, z: 0, color: Math.random() * 0xffffff });
+    myRef.onDisconnect().remove();
+
+    // Sync Players
+    db.ref('metaverse/presence').on('child_added', s => {
+        if(s.key !== myId) createPlayerModel(s.key, s.val());
+    });
+    db.ref('metaverse/presence').on('child_changed', s => {
+        if(players[s.key]) {
+            players[s.key].mesh.position.set(s.val().x, 0, s.val().z);
+        }
+    });
+    db.ref('metaverse/presence').on('child_removed', s => {
+        if(players[s.key]) { scene.remove(players[s.key].mesh); delete players[s.key]; }
+    });
+
+    // Sync Chat Bubbles
+    db.ref('metaverse/chat').limitToLast(1).on('child_added', s => {
+        const msg = s.val();
+        if(players[msg.uid]) {
+            updateLabel(msg.uid, msg.text);
+            setTimeout(() => updateLabel(msg.uid, players[msg.uid].name), 5000);
+        } else if (msg.uid === myId) {
+            // No local mesh for self, but we handle the label logic if needed
+        }
+    });
+}
+
+function doSend() {
+    const inp = document.getElementById('msgInp');
+    const txt = inp.value.trim();
+    if(!txt) return;
+    db.ref('metaverse/chat').push({ uid: myId, text: txt, ts: Date.now() });
+    inp.value = '';
+}
+
+// --- MOVEMENT CONTROLS ---
+window.addEventListener('keydown', e => {
+    if(document.activeElement.tagName === 'INPUT') return;
+    if(e.code === 'KeyW') move.f = true;
+    if(e.code === 'KeyS') move.b = true;
+    if(e.code === 'KeyA') move.l = true;
+    if(e.code === 'KeyD') move.r = true;
+});
+window.addEventListener('keyup', e => {
+    if(e.code === 'KeyW') move.f = false;
+    if(e.code === 'KeyS') move.b = false;
+    if(e.code === 'KeyA') move.l = false;
+    if(e.code === 'KeyD') move.r = false;
+});
+
+function animate() {
+    requestAnimationFrame(animate);
+
+    if(myId) {
+        // Simple friction movement
+        const speed = 0.1;
+        if(move.f) camera.position.z -= speed;
+        if(move.b) camera.position.z += speed;
+        if(move.l) camera.position.x -= speed;
+        if(move.r) camera.position.x += speed;
+
+        // Broadcast position to others
+        db.ref('metaverse/presence/' + myId).update({
+            x: camera.position.x,
+            z: camera.position.z
+        });
+    }
+
+    renderer.render(scene, camera);
+}
+</script>
+</body>
+</html>
